@@ -3,6 +3,7 @@ import torch
 import random
 import numpy as np
 import json
+from collections import defaultdict
 from torch.utils.data import Dataset, DataLoader 
 from loguru import logger
 
@@ -37,6 +38,8 @@ def convert_edge(edge_list, n_users):
     return edge_list
     
 def load_data(data_dir, dataset, device, batch_size):
+    if dataset.lower() in {'link_d', 'linkd'}:
+        return load_link_d(data_dir, device, batch_size)
     logger.info('Load data')
     data_dir = os.path.join(data_dir, dataset)
     
@@ -75,4 +78,138 @@ def load_data(data_dir, dataset, device, batch_size):
     data['test_gt_length'] = test_gt_length
     data.update(statistics)
     return data
+
+
+def _read_link_csv(data_dir, name, usecols, nrows=None):
+    import pandas as pd
+    path = os.path.join(data_dir, 'link_d', name)
+    # The supplied exports are UTF-8; errors='replace' keeps malformed legacy
+    # text rows from breaking the graph construction.
+    return pd.read_csv(path, usecols=usecols, nrows=nrows, encoding='utf-8', encoding_errors='replace')
+
+
+def load_link_d(data_dir, device, batch_size, text_max_features=256):
+    """Build a store -> influencer recommendation graph from link_d.
+
+    Item IDs in the original HGIB code are influencer IDs here.  The returned
+    dictionary intentionally follows the original loader contract so the
+    existing trainer and HGIB loss can be reused.
+    """
+    import numpy as np
+    import pandas as pd
+    from sklearn.feature_extraction.text import TfidfVectorizer
+
+    root = os.path.join(data_dir, 'link_d')
+    info_cols = ['ambassador_id', 'biography', 'topic_categories',
+                 'video_titles', 'captions', 'hashtags', 'followers',
+                 'following', 'posts', 'total_views', 'avg_likes',
+                 'avg_comments', 'avg_views', 'avg_upload_interval_days',
+                 'posts_per_week']
+    influencer = _read_link_csv(data_dir, 'influencer_data.csv', info_cols)
+    influencer = influencer.dropna(subset=['ambassador_id']).drop_duplicates('ambassador_id')
+    influencer_ids = set(influencer['ambassador_id'].astype(int))
+    item_ids = {v: i + 1 for i, v in enumerate(sorted(influencer_ids))}
+
+    stores = set()
+    pairs = defaultdict(set)
+
+    def add_frame(frame, behavior, store_col='store_id', amb_col='ambassador_id', max_edges=500000):
+        frame = frame.dropna(subset=[store_col, amb_col])[[store_col, amb_col]].copy()
+        frame[store_col] = pd.to_numeric(frame[store_col], errors='coerce')
+        frame[amb_col] = pd.to_numeric(frame[amb_col], errors='coerce')
+        frame = frame.dropna().drop_duplicates()
+        frame['_item'] = frame[amb_col].astype(int).map(item_ids)
+        frame = frame.dropna(subset=['_item'])
+        # Access/detail exports can contain millions of rows. A deterministic
+        # cap keeps the sparse graph trainable while retaining broad coverage.
+        if len(frame) > max_edges:
+            frame = frame.sample(max_edges, random_state=42)
+        stores.update(frame[store_col].astype(int).tolist())
+        pairs[behavior].update(zip(frame[store_col].astype(int), frame['_item'].astype(int)))
+
+    add_frame(_read_link_csv(data_dir, 'amb_access_history.csv', ['store_id', 'ambassador_id'], nrows=600000), 'access')
+    add_frame(_read_link_csv(data_dir, 'amb_detail_history.csv', ['store_id', 'ambassador_id'], nrows=600000), 'detail')
+    applications = _read_link_csv(data_dir, 'amb_application_customer.csv',
+                                   ['store_id', 'ambassador_id', 'application_status', 'create_time'])
+    add_frame(applications, 'application')
+    add_frame(_read_link_csv(data_dir, 'amb_order_history.csv', ['store_id', 'ambassador_id']), 'order')
+
+    # Promotion tables identify the creator by store_customer_id. Resolve it
+    # through ambassador_customer because one creator can join many stores.
+    ac = _read_link_csv(data_dir, 'ambassador_customer.csv', ['ambassador_id', 'store_customer_id'])
+    partners = _read_link_csv(data_dir, 'promotion_partner.csv', ['store_id', 'store_customer_id'])
+    partners = partners.merge(ac, on='store_customer_id', how='left')
+    add_frame(partners, 'promotion', amb_col='ambassador_id')
+
+    approved = applications[applications['application_status'].astype(str) == '1'].copy()
+    approved['create_time'] = pd.to_datetime(approved['create_time'], errors='coerce')
+    approved = approved.dropna(subset=['create_time', 'store_id', 'ambassador_id'])
+    approved = approved[approved['ambassador_id'].astype(int).isin(item_ids)]
+    approved['_item'] = approved['ambassador_id'].astype(int).map(item_ids)
+
+    # Per-store chronological holdout. Keep at least one positive in train.
+    train_pairs, test_pairs = set(), set()
+    for _, group in approved.sort_values('create_time').groupby('store_id'):
+        group = group.drop_duplicates('_item').sort_values('create_time')
+        cut = max(1, int(len(group) * 0.8))
+        train_pairs.update((int(s), int(i)) for s, i in zip(group.iloc[:cut].store_id, group.iloc[:cut]._item))
+        test_pairs.update((int(s), int(i)) for s, i in zip(group.iloc[cut:].store_id, group.iloc[cut:]._item))
+    if not test_pairs:
+        # Tiny exports can have only one approved event per store.
+        test_pairs = set(list(train_pairs)[::10])
+        train_pairs -= test_pairs
+    pairs['buy'] = train_pairs
+    n_users = len(stores)
+    user_map = {v: i + 1 for i, v in enumerate(sorted(stores))}
+
+    def make_edges(values):
+        edges = [(user_map[s], i) for s, i in values if s in user_map]
+        if not edges:
+            return torch.empty((2, 0), dtype=torch.long, device=device)
+        edge = torch.tensor(edges, dtype=torch.long, device=device).T
+        return convert_edge(edge, n_users)
+
+    # Names preserve HGIB's target-related behavior convention.
+    bsg = ['access', 'detail', 'application', 'promotion', 'order', 'buy']
+    tcb, tib = [], []
+    for behavior in ['access', 'detail', 'application', 'promotion', 'order']:
+        not_buy = pairs[behavior] - train_pairs
+        inter = pairs[behavior] & train_pairs
+        pairs[f'{behavior}_not_buy'] = not_buy
+        pairs[f'{behavior}_buy'] = inter
+        tcb.append(f'{behavior}_not_buy')
+        tib.append(f'{behavior}_buy')
+    all_pairs = set().union(*[pairs[b] for b in bsg])
+    edges = {'ubg': make_edges(all_pairs)}
+    for b in bsg + tcb + tib:
+        edges[b] = make_edges(pairs[b])
+
+    train_dict, test_dict = defaultdict(list), defaultdict(list)
+    for s, i in train_pairs: train_dict[user_map[s]].append(i)
+    for s, i in test_pairs: test_dict[user_map[s]].append(i)
+    # Match JSON loader semantics used by Trainer (string user keys).
+    train_dict = {str(k): v for k, v in train_dict.items()}
+    test_dict = {str(k): v for k, v in test_dict.items()}
+
+    text_cols = ['biography', 'topic_categories', 'video_titles', 'captions', 'hashtags']
+    text_frame = influencer.set_index(influencer['ambassador_id'].astype(int)).reindex(sorted(influencer_ids))[text_cols].fillna('').astype(str)
+    # Captions can contain very long blog exports; bound each creator's text so
+    # vectorization remains fast and one prolific creator cannot dominate it.
+    text_frame = text_frame.apply(lambda col: col.str.slice(0, 500))
+    text = text_frame.agg(' '.join, axis=1).str.slice(0, 2000)
+    vec = TfidfVectorizer(max_features=text_max_features, ngram_range=(1, 2), min_df=1)
+    text_features = vec.fit_transform(text).toarray().astype('float32')
+    numeric_cols = ['followers', 'following', 'posts', 'total_views', 'avg_likes', 'avg_comments', 'avg_views', 'avg_upload_interval_days', 'posts_per_week']
+    numeric = influencer.set_index(influencer['ambassador_id'].astype(int)).reindex(sorted(influencer_ids))[numeric_cols].apply(pd.to_numeric, errors='coerce').fillna(0).to_numpy('float32')
+    numeric = np.log1p(np.maximum(numeric, 0))
+    numeric = (numeric - numeric.mean(0)) / (numeric.std(0) + 1e-6)
+    item_features = torch.from_numpy(np.vstack([np.zeros((1, text_features.shape[1] + numeric.shape[1]), dtype='float32'), np.hstack([text_features, numeric])])).to(device)
+    user_features = torch.zeros((n_users + 1, item_features.shape[1]), device=device)
+    return {'edge_dict': edges, 'train_loader': DataLoader(BPRDataset(train_dict, len(item_ids)), batch_size=batch_size, shuffle=True, num_workers=0),
+            'test_loader': DataLoader(BPRDataset(test_dict, len(item_ids)), batch_size=batch_size, shuffle=False, num_workers=0),
+            'train_gt': train_dict, 'test_gt': test_dict,
+            'test_gt_length': np.array([len(v) for v in test_dict.values()]), 'n_users': n_users,
+            'n_items': len(item_ids), 'bsg_types': bsg, 'tcb_types': tcb, 'tib_types': tib,
+            'trbg_types': tcb + tib, 'node_features': torch.cat([user_features, item_features], 0),
+            'text_feature_dim': item_features.shape[1], 'user_map': user_map, 'item_map': item_ids}
     

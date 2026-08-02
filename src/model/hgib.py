@@ -75,8 +75,8 @@ class HGIB(nn.Module):
         self.total_behaviors = ['ubg'] + self.bsg_types + self.trbg_types
         
         self.activate = nn.ReLU()
-        self.lin = {b: nn.ModuleList([nn.Linear(emb_dim*2, emb_dim),
-                                  nn.Linear(emb_dim, 1)]).cuda() for b in self.total_behaviors}
+        self.lin = nn.ModuleDict({b: nn.ModuleList([nn.Linear(emb_dim*2, emb_dim),
+                                  nn.Linear(emb_dim, 1)]) for b in self.total_behaviors})
         
         self.beta = beta
         self.alpha = alpha
@@ -88,11 +88,19 @@ class HGIB(nn.Module):
         self.eps = 0.1
         self.edge_bias = 0.5
         self.sigma = sigma
-        self.hsic_loss = torch.tensor(0.0).cuda()
+        self.hsic_loss = torch.tensor(0.0)
         self.threshold = threshold
 
         self.user_embedding = nn.Embedding(self.n_users+1, emb_dim, padding_idx=0) # index 0 is padding
         self.item_embedding = nn.Embedding(self.n_items+1, emb_dim, padding_idx=0) # index 0 is padding
+
+        # Optional side information. For link_d this contains TF-IDF text
+        # features (bio/captions/hashtags) plus normalized creator statistics.
+        self.feature_projection = None
+        if data.get('node_features') is not None:
+            feature_dim = data['node_features'].shape[1]
+            self.feature_projection = nn.Linear(feature_dim, emb_dim, bias=False)
+            self.register_buffer('node_features', data['node_features'].float())
         
         self.convs = nn.ModuleDict()
         for behavior_type in self.total_behaviors:
@@ -139,6 +147,8 @@ class HGIB(nn.Module):
 
         ## Unified behavior graph aggregation ##
         init_emb = torch.cat([self.user_embedding.weight, self.item_embedding.weight], dim=0)
+        if self.feature_projection is not None:
+            init_emb = init_emb + self.feature_projection(self.node_features)
         emb_dict['init'] = init_emb
         weight = self.graph_learner('ubg', edge_dict['ubg'], init_emb)
         ubg_emb = self.propagate(init_emb, edge_dict['ubg'], 'ubg', weight=weight)
@@ -201,7 +211,7 @@ class HGIB(nn.Module):
     def loss(self, users, pos_idx, neg_idx):
         emb_dict = self.forward()
         user_emb, item_emb = torch.split(emb_dict['final'], [self.n_users+1, self.n_items+1], dim=0)
-        self.pt_loss = torch.tensor(0.0).cuda()
+        self.pt_loss = torch.tensor(0.0, device=users.device)
         for behavior in self.total_behaviors+["init"]:
             user, item = torch.split(emb_dict[behavior], 
                                     [self.n_users+1, self.n_items+1], dim=0)

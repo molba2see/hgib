@@ -41,6 +41,27 @@ You can run the following script for preprocessing:
 python ./data/preprocess.py
 ```
 
+#### link_d: store–influencer collaboration recommendation
+
+The `link_d` loader treats a store as the user node and an influencer
+(`ambassador_id`) as the item node.  Approved applications
+(`application_status == 1`) are the target collaboration signal; access,
+detail, application, promotion, and order histories are auxiliary behavior
+graphs.  Influencer `biography`, categories, titles, captions, and hashtags
+are converted to TF-IDF features and combined with creator statistics before
+being projected into HGIB's initial embedding.
+
+Run it with:
+
+```
+python ./src/main.py --dataset link_d --data_dir ./data --device cpu --emb_dim 64
+```
+
+For a production run, use a CUDA device and tune `--batch_size`, `--num_epochs`,
+and `--topk` for the number of candidate influencers you want to present to a
+store.  The candidate-to-store and store-to-influencer ID mappings are returned
+in the loader output as `item_map` and `user_map` for serving recommendations.
+
 ## 🚀 Getting Started
 
 #### Train HGIB on the `Taobao` dataset
