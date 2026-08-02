@@ -88,6 +88,35 @@ def _read_link_csv(data_dir, name, usecols, nrows=None):
     return pd.read_csv(path, usecols=usecols, nrows=nrows, encoding='utf-8', encoding_errors='replace')
 
 
+def _encode_text(text, max_features=256):
+    """Encode creator text with BGE by default, with an explicit TF-IDF option."""
+    encoder = os.environ.get('HGIB_TEXT_ENCODER', 'bge').lower()
+    if encoder == 'tfidf':
+        from sklearn.feature_extraction.text import TfidfVectorizer
+        vec = TfidfVectorizer(max_features=max_features, ngram_range=(1, 2), min_df=1)
+        return vec.fit_transform(text).toarray().astype('float32')
+
+    if encoder != 'bge':
+        raise ValueError("HGIB_TEXT_ENCODER must be 'bge' or 'tfidf'")
+
+    try:
+        from sentence_transformers import SentenceTransformer
+    except ImportError as exc:
+        raise RuntimeError(
+            "BGE text encoding requires sentence-transformers. "
+            "Run: python -m pip install -r requirements.txt"
+        ) from exc
+
+    model_name = os.environ.get('HGIB_BGE_MODEL', 'BAAI/bge-m3')
+    logger.info(f'Encoding influencer text with {model_name}')
+    model = SentenceTransformer(model_name, device='cpu')
+    features = model.encode(
+        text.tolist(), batch_size=16, show_progress_bar=True,
+        normalize_embeddings=True, convert_to_numpy=True
+    )
+    return features.astype('float32')
+
+
 def load_link_d(data_dir, device, batch_size, text_max_features=256):
     """Build a store -> influencer recommendation graph from link_d.
 
@@ -97,7 +126,6 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     """
     import numpy as np
     import pandas as pd
-    from sklearn.feature_extraction.text import TfidfVectorizer
 
     root = os.path.join(data_dir, 'link_d')
     info_cols = ['ambassador_id', 'biography', 'topic_categories',
@@ -197,8 +225,7 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     # vectorization remains fast and one prolific creator cannot dominate it.
     text_frame = text_frame.apply(lambda col: col.str.slice(0, 500))
     text = text_frame.agg(' '.join, axis=1).str.slice(0, 2000)
-    vec = TfidfVectorizer(max_features=text_max_features, ngram_range=(1, 2), min_df=1)
-    text_features = vec.fit_transform(text).toarray().astype('float32')
+    text_features = _encode_text(text, max_features=text_max_features)
     numeric_cols = ['followers', 'following', 'posts', 'total_views', 'avg_likes', 'avg_comments', 'avg_views', 'avg_upload_interval_days', 'posts_per_week']
     numeric = influencer.set_index(influencer['ambassador_id'].astype(int)).reindex(sorted(influencer_ids))[numeric_cols].apply(pd.to_numeric, errors='coerce').fillna(0).to_numpy('float32')
     numeric = np.log1p(np.maximum(numeric, 0))

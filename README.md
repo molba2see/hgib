@@ -48,8 +48,10 @@ The `link_d` loader treats a store as the user node and an influencer
 (`application_status == 1`) are the target collaboration signal; access,
 detail, application, promotion, and order histories are auxiliary behavior
 graphs.  Influencer `biography`, categories, titles, captions, and hashtags
-are converted to TF-IDF features and combined with creator statistics before
-being projected into HGIB's initial embedding.
+are encoded with `BAAI/bge-m3` and combined with creator statistics before
+being projected into HGIB's initial embedding. The first run downloads the
+BGE model from Hugging Face. Set `HGIB_TEXT_ENCODER=tfidf` to use the previous
+lightweight representation instead.
 
 Run it with:
 
