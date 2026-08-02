@@ -1,0 +1,11 @@
+# Local/private link_d exports are too large and may contain sensitive data.
+data/link_d/
+
+# Python generated files
+__pycache__/
+*.py[cod]
+
+# Local training artifacts
+checkpoint/
+log/
+*.pt
