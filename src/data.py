@@ -142,18 +142,23 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     pairs = defaultdict(set)
 
     def add_frame(frame, behavior, store_col='store_id', amb_col='ambassador_id', max_edges=500000):
-        frame = frame.dropna(subset=[store_col, amb_col])[[store_col, amb_col]].copy()
+        frame = frame.dropna(subset=[store_col, amb_col])[[store_col, amb_col]]
+
         frame[store_col] = pd.to_numeric(frame[store_col], errors='coerce')
         frame[amb_col] = pd.to_numeric(frame[amb_col], errors='coerce')
-        frame = frame.dropna().drop_duplicates()
-        frame['_item'] = frame[amb_col].astype(int).map(item_ids)
-        frame = frame.dropna(subset=['_item'])
-        # Access/detail exports can contain millions of rows. A deterministic
-        # cap keeps the sparse graph trainable while retaining broad coverage.
+        frame = frame.dropna()
+
         if len(frame) > max_edges:
             frame = frame.sample(max_edges, random_state=42)
-        stores.update(frame[store_col].astype(int).tolist())
-        pairs[behavior].update(zip(frame[store_col].astype(int), frame['_item'].astype(int)))
+
+        frame = frame.drop_duplicates()
+
+        frame["_item"] = frame[amb_col].astype(int).map(item_ids)
+        frame = frame.dropna(subset=["_item"])
+
+        stores.update(frame[store_col].astype(int))
+        pairs[behavior].update(zip(frame[store_col].astype(int),
+                                frame["_item"].astype(int)))
 
     add_frame(_read_link_csv(data_dir, 'amb_access_history.csv', ['store_id', 'ambassador_id'], nrows=600000), 'access')
     add_frame(_read_link_csv(data_dir, 'amb_detail_history.csv', ['store_id', 'ambassador_id'], nrows=600000), 'detail')
