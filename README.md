@@ -1,3 +1,7 @@
+추천시스템 SOTA HGIB 구현 레포지토리  
+
+data/에 실제 데이터 삽입 후 process, src/main 순으로 run 할 시 완료가능
+
 # Hierarchical Graph Information Bottleneck for Multi-Behavior Recommendation
 This is the official code for [**HGIB** (Hierarchical Graph Information Bottleneck for Multi-Behavior Recommendation)].
 
