@@ -48,9 +48,10 @@ class Trainer:
             self.writer.add_scalar('Loss/Train', loss, epoch)
             pbar.set_description(f'Epoch {epoch+1} total loss: {loss:.4f}')
             pbar.update()
-            hr, ndcg = self.evaluate()
-            self.writer.add_scalar('HR/Test', hr, epoch)
-            self.writer.add_scalar('NDCG/Test', ndcg, epoch)
+            eval_split = 'valid' if 'valid_loader' in self.data and len(self.data['valid_gt']) > 0 else 'test'
+            hr, ndcg = self.evaluate(eval_split)
+            self.writer.add_scalar(f'HR/{eval_split.title()}', hr, epoch)
+            self.writer.add_scalar(f'NDCG/{eval_split.title()}', ndcg, epoch)
             
             
             improved = self.save_best_model(epoch, hr, ndcg)
@@ -63,7 +64,7 @@ class Trainer:
                     break
             self.writer.add_scalar('Best/HR', self.best_hr, epoch)
             self.writer.add_scalar('Best/NDCG', self.best_ndcg, epoch)
-            logger.info(f"Test HR: {hr:.4f}, NDCG: {ndcg:.4f}")
+            logger.info(f"{eval_split.title()} HR: {hr:.4f}, NDCG: {ndcg:.4f}")
 
         checkpoint_dir = os.path.join(self.args.checkpoint_dir, self.args.dataset)
         if not os.path.exists(checkpoint_dir):
@@ -71,7 +72,11 @@ class Trainer:
         torch.save(self.model.state_dict(), f'{checkpoint_dir}/model.pt')
         self.writer.close()
 
-        self.print_best_test_result()
+        best_path = os.path.join(checkpoint_dir, 'best_model', 'best_model.pt')
+        if os.path.exists(best_path):
+            self.model.load_state_dict(torch.load(best_path, map_location=self.args.device))
+        test_hr, test_ndcg = self.evaluate('test')
+        self.print_best_test_result(test_hr, test_ndcg)
 
     def save_best_model(self, epoch, hr, ndcg):
 
@@ -88,16 +93,20 @@ class Trainer:
             return True 
         return False 
 
-    def print_best_test_result(self):
-        logger.info(f"Best Test Result - Epoch: {self.best_epoch}, HR: {self.best_hr:.4f}, NDCG: {self.best_ndcg:.4f}")
+    def print_best_test_result(self, test_hr, test_ndcg):
+        logger.info(f"Best Validation Epoch: {self.best_epoch}, HR: {self.best_hr:.4f}, NDCG: {self.best_ndcg:.4f}")
+        logger.info(f"Test Result at Best Epoch: HR: {test_hr:.4f}, NDCG: {test_ndcg:.4f}")
 
-    def evaluate(self):
+    def evaluate(self, split='test'):
         device = self.args.device
+        loader = self.data[f'{split}_loader']
+        ground_truth = self.data[f'{split}_gt']
+        ground_truth_length = self.data[f'{split}_gt_length']
         
         self.model.eval()
         topk_list = []
         with torch.no_grad():
-            for user_indices, pos_indices, neg_indices in tqdm(self.data['test_loader'], desc='Test', leave=False):
+            for user_indices, pos_indices, neg_indices in tqdm(loader, desc=split.title(), leave=False):
                 user_indices, pos_indices, neg_indices = user_indices.to(device), pos_indices.to(device), neg_indices.to(device)
                 scores = self.model.predict(user_indices)
                 
@@ -109,14 +118,14 @@ class Trainer:
                 _, topk_indices = torch.topk(scores, self.topk, dim=1)
                 
                 for idx, user in enumerate(user_indices):
-                    gt_items = np.array(self.data['test_gt'][str(user.item())])
+                    gt_items = np.array(ground_truth[str(user.item())])
                     topk_items = topk_indices[idx].cpu().numpy()
                     mask = np.isin(topk_items, gt_items)
                     topk_list.append(mask)
         
         topk_list = np.vstack(topk_list) 
-        hr_res = hit(topk_list, self.data['test_gt_length']).mean(axis=0)
-        ndcg_res = ndcg(topk_list, self.data['test_gt_length']).mean(axis=0)
+        hr_res = hit(topk_list, ground_truth_length).mean(axis=0)
+        ndcg_res = ndcg(topk_list, ground_truth_length).mean(axis=0)
         hr_topk = hr_res[self.topk-1]
         ndcg_topk = ndcg_res[self.topk-1]
         

@@ -180,17 +180,24 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     approved = approved[approved['ambassador_id'].astype(int).isin(item_ids)]
     approved['_item'] = approved['ambassador_id'].astype(int).map(item_ids)
 
-    # Per-store chronological holdout. Keep at least one positive in train.
-    train_pairs, test_pairs = set(), set()
+    # Per-store chronological split:
+    #   3+ positives: all but the last two -> train, second-last -> valid,
+    #                 last -> test
+    #   2 positives: first -> train, last -> test
+    #   1 positive: train only (not useful for future-item evaluation)
+    train_pairs, valid_pairs, test_pairs = set(), set(), set()
     for _, group in approved.sort_values('create_time').groupby('store_id'):
         group = group.drop_duplicates('_item').sort_values('create_time')
-        cut = max(1, int(len(group) * 0.8))
-        train_pairs.update((int(s), int(i)) for s, i in zip(group.iloc[:cut].store_id, group.iloc[:cut]._item))
-        test_pairs.update((int(s), int(i)) for s, i in zip(group.iloc[cut:].store_id, group.iloc[cut:]._item))
-    if not test_pairs:
-        # Tiny exports can have only one approved event per store.
-        test_pairs = set(list(train_pairs)[::10])
-        train_pairs -= test_pairs
+        pairs_for_store = [(int(s), int(i)) for s, i in zip(group.store_id, group._item)]
+        if len(pairs_for_store) >= 3:
+            train_pairs.update(pairs_for_store[:-2])
+            valid_pairs.add(pairs_for_store[-2])
+            test_pairs.add(pairs_for_store[-1])
+        elif len(pairs_for_store) == 2:
+            train_pairs.add(pairs_for_store[0])
+            test_pairs.add(pairs_for_store[1])
+        elif pairs_for_store:
+            train_pairs.add(pairs_for_store[0])
     pairs['buy'] = train_pairs
     n_users = len(stores)
     user_map = {v: i + 1 for i, v in enumerate(sorted(stores))}
@@ -217,11 +224,13 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     for b in bsg + tcb + tib:
         edges[b] = make_edges(pairs[b])
 
-    train_dict, test_dict = defaultdict(list), defaultdict(list)
+    train_dict, valid_dict, test_dict = defaultdict(list), defaultdict(list), defaultdict(list)
     for s, i in train_pairs: train_dict[user_map[s]].append(i)
+    for s, i in valid_pairs: valid_dict[user_map[s]].append(i)
     for s, i in test_pairs: test_dict[user_map[s]].append(i)
     # Match JSON loader semantics used by Trainer (string user keys).
     train_dict = {str(k): v for k, v in train_dict.items()}
+    valid_dict = {str(k): v for k, v in valid_dict.items()}
     test_dict = {str(k): v for k, v in test_dict.items()}
 
     text_cols = ['biography', 'topic_categories', 'video_titles', 'captions', 'hashtags']
@@ -238,8 +247,10 @@ def load_link_d(data_dir, device, batch_size, text_max_features=256):
     item_features = torch.from_numpy(np.vstack([np.zeros((1, text_features.shape[1] + numeric.shape[1]), dtype='float32'), np.hstack([text_features, numeric])])).to(device)
     user_features = torch.zeros((n_users + 1, item_features.shape[1]), device=device)
     return {'edge_dict': edges, 'train_loader': DataLoader(BPRDataset(train_dict, len(item_ids)), batch_size=batch_size, shuffle=True, num_workers=0),
+            'valid_loader': DataLoader(BPRDataset(valid_dict, len(item_ids)), batch_size=batch_size, shuffle=False, num_workers=0),
             'test_loader': DataLoader(BPRDataset(test_dict, len(item_ids)), batch_size=batch_size, shuffle=False, num_workers=0),
-            'train_gt': train_dict, 'test_gt': test_dict,
+            'train_gt': train_dict, 'valid_gt': valid_dict, 'test_gt': test_dict,
+            'valid_gt_length': np.array([len(v) for v in valid_dict.values()]),
             'test_gt_length': np.array([len(v) for v in test_dict.values()]), 'n_users': n_users,
             'n_items': len(item_ids), 'bsg_types': bsg, 'tcb_types': tcb, 'tib_types': tib,
             'trbg_types': tcb + tib, 'node_features': torch.cat([user_features, item_features], 0),
