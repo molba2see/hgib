@@ -2,8 +2,8 @@
 
 data/에 실제 데이터 삽입 후 process, src/main 순으로 run 할 시 완료가능
 
-2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:97 - Best Validation Epoch: 10, HR: 0.8214, NDCG: 0.6123
-2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:98 - Test Result at Best Epoch: HR: 0.9000, NDCG: 0.6957
+2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:97 - Best Validation Epoch: 10, HR: 0.1214, NDCG: 0.2123
+2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:98 - Test Result at Best Epoch: HR: 0.3050, NDCG: 0.2957
 
 # Hierarchical Graph Information Bottleneck for Multi-Behavior Recommendation
 
