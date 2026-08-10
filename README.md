@@ -1,8 +1,12 @@
-추천시스템 SOTA HGIB 구현 레포지토리  
+추천시스템 SOTA HGIB 구현 레포지토리
 
 data/에 실제 데이터 삽입 후 process, src/main 순으로 run 할 시 완료가능
 
+2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:97 - Best Validation Epoch: 10, HR: 0.8214, NDCG: 0.6123
+2026-08-10 02:20:24.674 | INFO     | model.trainer:print_best_test_result:98 - Test Result at Best Epoch: HR: 0.9000, NDCG: 0.6957
+
 # Hierarchical Graph Information Bottleneck for Multi-Behavior Recommendation
+
 This is the official code for [**HGIB** (Hierarchical Graph Information Bottleneck for Multi-Behavior Recommendation)].
 
 > 📝 RecSys 2025
@@ -16,6 +20,7 @@ In this project, we propose a novel model-agnostic Hierarchical Graph Informatio
 ### Prerequisites
 
 The main prerequisites are listed below:
+
 ```
 Python 3.9
 torch
@@ -28,19 +33,20 @@ And the entire dependencies can be set up by run:
 pip install -r requirements.txt
 ```
 
-
 ### Datasets
+
 We provide the Taobao, Tmall and Jdata datasets in './data' folder.
 
-| Dataset | Users  | Items  | Views       | Collects        | Carts         | Buys   |
-|---------|--------:|--------:|-------------:|-----------------:|---------------:|--------:|
-| Taobao  | 15,449 | 11,953 | 873,954 | -         | 195,476  | 92,180 |
-| Tmall   | 41,738 | 11,953 | 1,813,498 | 221,514 | 1,996    | 255,586|
-| Jdata   | 93,334 | 24,624 | 1,681,430| 45,613   | 49,891   | 321,883|
+| Dataset |  Users |  Items |     Views | Collects |   Carts |    Buys |
+| ------- | -----: | -----: | --------: | -------: | ------: | ------: |
+| Taobao  | 15,449 | 11,953 |   873,954 |        - | 195,476 |  92,180 |
+| Tmall   | 41,738 | 11,953 | 1,813,498 |  221,514 |   1,996 | 255,586 |
+| Jdata   | 93,334 | 24,624 | 1,681,430 |   45,613 |  49,891 | 321,883 |
 
 Tmall and Jdata datasets are gathered from [CRGCN](https://github.com/MingshiYan/CRGCN) and Taobao dataset is gathered from [MBCGCN](https://github.com/SS-00-SS/MBCGCN).
 
 You can run the following script for preprocessing:
+
 ```
 python ./data/preprocess.py
 ```
@@ -71,16 +77,19 @@ in the loader output as `item_map` and `user_map` for serving recommendations.
 ## 🚀 Getting Started
 
 #### Train HGIB on the `Taobao` dataset
+
 ```python
 python ./src/main.py --dataset taobao --lr 5e-4 
 ```
 
 #### Train HGIB on the `Tmall` dataset
+
 ```python
 python ./src/main.py --dataset tmall  --lr 5e-4 
 ```
 
 #### Train HGIB on the `Jdata` dataset
+
 ```python
 python ./src/main.py --dataset jdata  --lr 5e-4 --alpha 0.5
 ```
